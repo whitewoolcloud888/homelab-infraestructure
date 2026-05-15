@@ -1,0 +1,291 @@
+services:
+  # The "Privacy Tunnel" - Routes specific traffic through a VPN.
+  gluetun:
+    image: qmcgaw/gluetun
+    container_name: gluetun
+    cap_add:
+      - NET_ADMIN
+    devices:
+      - /dev/net/tun:/dev/net/tun
+    ports:
+      - 192.168.0.2:8888:8888
+      - 8181:8080
+    volumes:
+      - /home/master/homelab/gluetun:/gluetun
+    environment:
+      - VPN_SERVICE_PROVIDER=protonvpn
+      - VPN_TYPE=wireguard
+      - WIREGUARD_PRIVATE_KEY=${VPN_PRIVATE_KEY}
+      - FREE_ONLY=on
+      - SERVER_COUNTRIES=Netherlands,United States,Japan,Romania
+      - HTTPPROXY=on
+      - FIREWALL_INPUT_PORTS=8888,8080
+      - FIREWALL_OUTBOUND_SUBNETS=192.168.0.0/24,172.16.0.0/12
+    restart: unless-stopped
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+
+  #The search engine - SearXNG, running through the VPN for privacy.
+  searxng:
+    image: searxng/searxng:latest
+    container_name: searxng
+    restart: unless-stopped
+    network_mode: "service:gluetun"
+    volumes:
+      - /home/master/homelab/searxng:/etc/searxng
+    depends_on:
+      - gluetun
+    cap_drop:
+      - ALL
+    cap_add:
+      - CHOWN
+      - SETGID
+      - SETUID
+    environment:
+      - SEARXNG_SECRET_KEY=${SEARXNG_SECRET_KEY}
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+
+  # The "Digital Brain" - Using the trusted sandbox to bypass permission errors.
+  n8n:
+    image: docker.n8n.io/n8nio/n8n
+    container_name: n8n
+    restart: unless-stopped
+    ports:
+      - "5678:5678"
+    volumes:
+      - /home/master/homelab/n8n_data:/home/node/.n8n
+      - /home/master/homelab/baby_pics:/home/node/baby_pics
+      # We move these inside the .n8n-files folder where n8n feels safe
+      - /home/master/homelab/paperless_consume:/home/node/.n8n-files/paperless_inbox
+      - /home/master/homelab/agenda_done:/home/node/.n8n-files/agenda_done
+    environment:
+      - N8N_PORT=5678
+      - TZ=${TZ}
+      - WEBHOOK_URL=https://n8n.whitewoolcloud.com 
+      - N8N_SECURE_COOKIE=true
+      - N8N_BLOCK_FS_WRITE_ACCESS=false
+      - N8N_ENFORCE_SETTINGS_FILE_PERMISSIONS=false
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+
+  # The "Photo Bridge" - Twingate for Immich.
+  twingate-immich-connector:
+    image: twingate/connector:1
+    container_name: twingate-immichconnector
+    restart: unless-stopped
+    pull_policy: always
+    network_mode: host
+    environment:
+      - TWINGATE_NETWORK=whitewoolcloud
+      - TWINGATE_ACCESS_TOKEN=${TG_IMMICH_ACCESS_TOKEN}
+      - TWINGATE_REFRESH_TOKEN=${TG_IMMICH_REFRESH_TOKEN}
+      - TWINGATE_LABEL_HOSTNAME=immich-server
+      - TWINGATE_LABEL_DEPLOYED_BY=docker-compose
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+
+  # The "Admin Bridge" - Twingate for general server access.
+  twingate-home-connector:
+    image: twingate/connector:1
+    container_name: twingate-final-home-gateway
+    restart: unless-stopped
+    pull_policy: always
+    network_mode: host
+    environment:
+      - TWINGATE_NETWORK=whitewoolcloud
+      - TWINGATE_ACCESS_TOKEN=${TG_ACCESS_TOKEN}
+      - TWINGATE_REFRESH_TOKEN=${TG_REFRESH_TOKEN}
+      - TWINGATE_LABEL_HOSTNAME=sslavebrain
+      - TWINGATE_LABEL_DEPLOYED_BY=docker-compose
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+
+  # The "Family Album" - Immich Server.
+  immich-server:
+    container_name: immich_server
+    image: ghcr.io/immich-app/immich-server:${IMMICH_VERSION:-release}
+    volumes:
+      - ${UPLOAD_LOCATION}:/usr/src/app/upload
+      - /home/master/homelab/immich_library:/usr/src/app/upload/library
+      - /home/master/homelab/baby_pics:/usr/src/app/external/baby_pics
+      - /etc/localtime:/etc/localtime:ro
+    env_file:
+      - .env
+    ports:
+      - 2283:2283
+    depends_on:
+      - database
+      - redis
+    restart: unless-stopped
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+
+  # The "Smart Eye" - AI for Immich recognition.
+  immich-machine-learning:
+    container_name: immich_machine_learning
+    image: ghcr.io/immich-app/immich-machine-learning:${IMMICH_VERSION:-release}
+    deploy:
+      resources:
+        limits:
+          cpus: '2'
+          memory: 2048M
+    env_file:
+      - .env
+    restart: unless-stopped
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+
+  # The "Main Safe" - Immich Postgres.
+  database:
+    container_name: immich_postgres
+    image: ghcr.io/immich-app/postgres:${POSTGRES_IMAGE_TAG:-16-vectorchord0.5.3}
+    environment:
+      POSTGRES_PASSWORD: ${DB_PASSWORD}
+      POSTGRES_USER: ${DB_USERNAME}
+      POSTGRES_DB: ${DB_DATABASE_NAME}
+    volumes:
+      - ${DB_DATA_LOCATION}:/var/lib/postgresql/data
+    restart: unless-stopped
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+
+  # The "Quick Memory" - Redis for Immich.
+  redis:
+    container_name: immich_redis
+    image: valkey/valkey:8
+    restart: unless-stopped
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+
+  # The "Public Gate" - Cloudflare Tunnel.
+  cloudflared:
+    image: cloudflare/cloudflared:latest
+    container_name: cloudflared
+    restart: unless-stopped
+    command: tunnel run
+    environment:
+      - TUNNEL_TOKEN=${CF_TUNNEL_TOKEN}
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+
+  # The "Business Ledger Safe" - NocoDB Postgres.
+  nocodb-db:
+    container_name: nocodb-postgres
+    image: postgres:16-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: nocodb_meta
+      POSTGRES_USER: noco_admin
+      POSTGRES_PASSWORD: ${NOCO_DB_PASSWORD}
+    volumes:
+      - /home/master/homelab/nocodb_db:/var/lib/postgresql/data
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+
+  # The "Digital Agenda" - NocoDB App.
+  nocodb:
+    container_name: nocodb-app
+    image: nocodb/nocodb:latest
+    restart: unless-stopped
+    ports:
+      - "8080:8080"
+    environment:
+      NC_DB: "pg://nocodb-postgres:5432?u=noco_admin&p=${NOCO_DB_PASSWORD}&d=nocodb_meta"
+      NC_AUTH_JWT_SECRET: ${NOCO_JWT_SECRET}
+    depends_on:
+      - nocodb-db
+    volumes:
+      - /home/master/homelab/nocodb_data:/usr/app/data
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+
+# Obsidian - Vault Server
+  obsidian:
+    image: lscr.io/linuxserver/obsidian:latest
+    container_name: obsidian
+    restart: unless-stopped
+    ports:
+      - "3000:3000"
+    volumes:
+      - /home/master/homelab/obsidian_vault:/config/data/obsidian/vault
+    environment:
+      - PUID=1000
+      - PGID=1000
+      - TZ=${TZ}
+    security_opt:
+      - seccomp:unconfined
+    devices:
+      - /dev/dri:/dev/dri
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+
+# The "PDF Printer" - Gotenberg HTML to PDF converter.
+
+  gotenberg:
+    image: gotenberg/gotenberg:8
+    container_name: gotenberg
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:3100:3000"
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+
+  # The "Secret Vault" - Vaultwarden password manager (Bitwarden-compatible).
+  vaultwarden:
+    image: vaultwarden/server:latest
+    container_name: vaultwarden
+    restart: unless-stopped
+    volumes:
+      - /home/master/homelab/vaultwarden_data:/data
+    environment:
+      - DOMAIN=https://vault.whitewoolcloud.com
+      - SIGNUPS_ALLOWED=false
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+
